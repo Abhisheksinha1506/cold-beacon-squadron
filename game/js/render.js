@@ -1,436 +1,78 @@
 /* Cold Beacon Squadron — canvas renderer.
-   Pseudo-3D: world -> camera space (yaw/pitch/roll) -> perspective.
-   Upgraded: nebula backdrop, glowing starfield, detailed capital
-   ships / fighters / asteroids, engine plumes, bolt projectiles,
-   and a glass-cockpit HUD. */
+   Cockpit view over an ice world: solid ships, aurora, frosted canopy. */
 (function () {
   const GF = (window.GF = window.GF || {});
-  const DATA = GF.DATA;
-  const SIM = GF.SIM;
-  const V3 = SIM.V3;
-  const FWD = SIM.forward;
-  const FX = window.FX;
+  const DATA = GF.DATA, SIM = GF.SIM;
+  const W = 960, H = 540, FONT = "'Arial Rounded MT Bold','Trebuchet MS',sans-serif", INK = "#0a1430";
+  const say = (c, str, x, y, o) => FX.text(c, str, x, y, Object.assign({ font: FONT, line: INK, width: 5 }, o));
+  const tidy = str => str.replace(/ — (\w)/g, (m, c) => ". " + c.toUpperCase()).replace(/^(Mission \d+)\. /, "$1: ");
+  let MODELS = null, prev = null, planetArt = null, hurt = 0;
 
-  const W = 960, H = 540, FOCAL = 520;
-
-  function project(cam, pos) {
-    const f = FWD(cam.yaw, cam.pitch);
-    const r = V3.norm({ x: -f.z, y: 0, z: f.x });
-    const u = { x: r.y * f.z - r.z * f.y, y: r.z * f.x - r.x * f.z, z: r.x * f.y - r.y * f.x };
-    const d = V3.sub(pos, cam.pos);
-    const z = V3.dot(d, f);
-    if (z < 1) return null;
-    const x = V3.dot(d, r);
-    const y = V3.dot(d, u);
-    return { x: W / 2 + (x / z) * FOCAL, y: H / 2 - (y / z) * FOCAL, z, sx: x, sy: y };
+  // ---------- models ----------
+  const HIVE = { a: "#d8406a", b: "#7a2468", c: "#ffb04a", d: "#3c1848" }, ICE = { a: "#bfe6fa", b: "#8cc0e4" }, BCN = { a: "#e8f6ff", b: "#3a94e8", c: "#ff9a3a", d: "#2a3c6a" };
+  function build() {
+    const F = FLY, claw = (x, y, z, k) => F.both(F.slab("c", [[x, y, z], [x + 1.6 * k, y, z + 1 * k], [x + 1.4 * k, y, z + 5 * k], [x - 0.4 * k, y, z + 8 * k], [x + 0.4 * k, y, z + 4 * k]], 0.35 * k));
+    return {
+      fighter: { faces: [...F.loft(["b", "a", "a", "b"], [[-6, 0.6, 0.6, 0.6], [-4, 2.2, 2, 0.4], [0, 2.8, 2.2], [4, 1.8, 1.5, -0.2], [6.5, 0.5, 0.5, -0.4]]), ...F.both(F.slab("b", [[2, 0.4, 1], [8.5, 2.6, -3], [9, 2.8, -7], [5, 1.4, -4], [2, 0.4, -4]], 0.35)), ...claw(1.4, -0.6, 2.4, 0.8)], lamps: [[0, 0.9, 4.4, 2.6, "#ffe04a"], [0, 0.4, -6.5, 4.5, "#ff5a8a"]] },
+      drone: { faces: [...F.loft(["d", "a", "a"], [[-3, 1, 1], [-1, 2.6, 2.4], [1.6, 2.4, 2.2], [3.6, 0.8, 0.8]], 6), ...[0, 1, 2].flatMap(i => { const a = Math.PI / 2 + i * FX.TAU / 3, c = Math.cos(a), s = Math.sin(a); return F.slab("c", [[c * 2, s * 2, 1], [c * 6.5, s * 6.5, 3], [c * 6, s * 6, -2], [c * 2, s * 2, -2]], 0.35, [-s, c, 0]); })], lamps: [[0, 0, 3.8, 3.4, "#ffe04a"], [0, 0, -3.4, 3, "#ff5a8a"]] },
+      destroyer: { faces: [...F.loft(["d", "b", "a", "a", "b"], [[-22, 2, 2, 1], [-16, 6, 5, 1], [-4, 8, 6], [8, 6, 5, -0.5], [18, 3.4, 3, -1], [23, 1, 1, -1.4]]), ...F.both(F.slab("b", [[6, 1, 4], [19, 5, -6], [22, 6, -20], [13, 3, -12], [6, 1, -10]], 0.8)), ...F.slab("c", [[0, 5, 2], [0, 14, -10], [0, 13, -17], [0, 5, -12]], 0.7, [1, 0, 0]), ...F.shift(F.loft("a", [[-4, 2.4, 1.8], [2, 2.4, 1.8], [5, 1, 1]], 6), 0, 7, -2), ...claw(3, -2, 12, 2)], lamps: [[3, 1.4, 17, 5, "#ffe04a"], [-3, 1.4, 17, 5, "#ffe04a"], [0, 1, -23, 13, "#ff5a8a"]] },
+      asteroid: { faces: F.loft(["a", "b", "a", "b", "a"], [[-12, 4, 4], [-8, 11, 9, 1], [-1, 13, 12, -1], [6, 10, 11, 1], [11, 4, 5, 2]], 7).map(q => ({ c: q.c, p: q.p.map(p => { const k = 0.8 + FX.rnd(Math.round(p[0] * 3) + Math.round(p[1] * 7) + p[2]) * 0.4; return [p[0] * k, p[1] * k, p[2]]; }) })) },
+      interceptor: { faces: [...F.loft(["d", "a", "a", "a", "c"], [[-8, 1.4, 1.2], [-6, 2.2, 1.8], [0, 2.2, 1.9], [5, 1.5, 1.2], [9, 0.8, 0.6, -0.2], [11, 0.2, 0.2, -0.3]]), ...F.shift(F.loft("d", [[-2, 1.1, 0.7], [1, 1.2, 1], [4, 0.6, 0.3]], 6), 0, 1.7, 0), ...F.both([...F.slab("b", [[1.8, 0, 3], [9.5, -1, -4], [9.5, -1, -7.5], [1.8, 0, -5.5]], 0.35), ...F.slab("a", [[6.4, -0.7, -1], [8, -0.9, -2.4], [8, -0.9, -7], [6.4, -0.7, -6.4]], 0.5), ...F.slab("c", [[1.4, 1, -3], [3.6, 5, -8], [3.6, 5, -9.6], [1.4, 1, -7]], 0.3, [1, 0, 0]), ...F.shift(F.loft("d", [[-9, 1, 1], [-3, 1.2, 1.2], [0, 0.7, 0.7]], 6), 3.2, -0.2, 0)])], lamps: [[3.2, -0.2, -9.6, 5, "#5ae0ff"], [-3.2, -0.2, -9.6, 5, "#5ae0ff"]] },
+    };
   }
 
-  // ---------- ship sprites (canvas-space, nose = -y) ----------
-  function drawShip(ctx, p, ship, isPlayer, time) {
-    const cls = ship.cls;
-    const size = cls === "capital" ? 30 : cls === "rock" ? 22 : 14;
-    const scale = FOCAL / Math.max(30, p.z);
-    const s = Math.max(3, size * scale * 0.085);
-    ctx.save();
-    ctx.translate(p.x, p.y);
-    if (isPlayer) ctx.rotate(ship.roll * 0.4);
-    else ctx.rotate(Math.atan2(p.sx, -p.sy) * 0.15 + (ship.yaw || 0) * 0.1);
-    const col = ship.faction === "player" ? "#4db2ff" : ship.cls === "rock" ? "#8a7a5a" : "#ff5a4d";
-    const dim = Math.min(1, 300 / p.z);
+  // ---------- sky ----------
+  function planet(g) { const R = 200; g.translate(260, 260); FX.disc(g, 0, 0, R + 34); const h = g.createRadialGradient(0, 0, R - 10, 0, 0, R + 34); h.addColorStop(0, "rgba(140,230,255,.75)"); h.addColorStop(1, "rgba(90,200,255,0)"); g.fillStyle = h; g.fill(); g.save(); FX.disc(g, 0, 0, R); g.clip(); g.fillStyle = FX.fade(g, -R, -R, R, R, ["#f4fdff", "#a4dcf4", "#4a86c8", "#1c3270"]); g.fillRect(-R, -R, R * 2, R * 2); for (let i = 0; i < 12; i++) { const y = -R + i * 36; g.fillStyle = i % 2 ? "rgba(255,255,255,.3)" : "rgba(50,110,180,.22)"; g.beginPath(); g.moveTo(-R, y); for (let x = -R; x <= R; x += 14) g.lineTo(x, y + Math.sin(x * 0.03 + i * 2) * 10 + x * 0.12); for (let x = R; x >= -R; x -= 14) g.lineTo(x, y + 13 + Math.sin(x * 0.026 + i) * 9 + x * 0.12); g.fill(); } g.strokeStyle = "rgba(255,255,255,.55)"; g.lineWidth = 2; for (let i = 0; i < 9; i++) { let x = (FX.rnd(i) - 0.5) * 300, y = (FX.rnd(i + 4) - 0.5) * 300; g.beginPath(); g.moveTo(x, y); for (let k = 0; k < 5; k++) { x += (FX.rnd(i * 5 + k) - 0.4) * 40; y += (FX.rnd(i * 7 + k) - 0.4) * 40; g.lineTo(x, y); } g.stroke(); } FX.disc(g, 90, 80, R * 1.15); g.globalCompositeOperation = "destination-over"; g.restore(); g.save(); FX.disc(g, 0, 0, R); g.clip(); g.beginPath(); g.rect(-R, -R, R * 2, R * 2); g.arc(-70, -70, R * 1.12, 0, FX.TAU, true); g.fillStyle = "rgba(10,14,60,.55)"; g.fill(); g.restore(); }
+  const CLOUDS = [[-0.9, 0.3, -1, 300, "#2a5ad8"], [0.7, 0.2, -1, 330, "#4a3ac8"], [0.1, -0.5, -1, 300, "#1a8ab8"], [1, 0.1, 0.4, 420, "#3a4ad0"], [-1, 0, 0.5, 420, "#1a7ab0"], [0, 0.2, 1, 420, "#5a3ac0"], [0, 1, 0, 420, "#2a4ac0"], [0, -1, 0, 420, "#1a5aa0"]];
+  function sky(ctx, v) {
+    const t = v.t; ctx.fillStyle = FX.fade(ctx, 0, v.y, 0, v.y + v.h, ["#0a1038", "#142a66", "#1a4a80"]); ctx.fillRect(v.x - 60, v.y - 60, v.w + 120, v.h + 120); for (const [x, y, z, r, c] of CLOUDS) { const p = FLY.far([x, y, z]); if (p) FX.glow(ctx, p.x, p.y, r, c, 0.55); } FLY.stars(ctx, 900, t, "#9ae4ff");
+    for (let b = 0; b < 3; b++) { const pts = []; for (let i = 0; i <= 44; i++) { const a = -1.5 + i * 0.07 + b * 0.1, p = FLY.far([Math.sin(a), 0.3 + b * 0.13 + Math.sin(a * 5 + t * 0.4 + b) * 0.05, -Math.cos(a)]); if (p) { p.h = 70 + Math.sin(a * 11 + t + b) * 22; pts.push(p); } } if (pts.length < 3) continue; ctx.save(); ctx.globalCompositeOperation = "lighter"; for (let i = 0; i < pts.length - 1; i++) { const p = pts[i], q = pts[i + 1]; ctx.fillStyle = FX.fade(ctx, 0, p.y - p.h, 0, p.y + 8, ["rgba(40,255,190,0)", ["rgba(60,255,190,.28)", "rgba(90,200,255,.24)", "rgba(170,120,255,.22)"][b]]); FX.poly(ctx, [p.x, p.y, q.x + 0.5, q.y, q.x + 0.5, q.y - q.h, p.x, p.y - p.h]); ctx.fill(); } ctx.restore(); }
+    const p = FLY.far([0.62, -0.12, -1]); if (p) { planetArt = planetArt || FX.layer("planet", 520, 520, planet, 2); ctx.drawImage(planetArt, p.x - 210, p.y - 210, 420, 420); } const b = FLY.far([-0.5, 0.06, -1]); if (b) beacon(ctx, b.x, b.y, 1, t);
+  }
+  function beacon(ctx, x, y, k, t) { const a = t * 0.8; ctx.save(); ctx.translate(x, y); ctx.scale(k, k); ctx.globalCompositeOperation = "lighter"; for (const d of [0, Math.PI]) { const w = Math.cos(a + d), l = 240 * w; ctx.fillStyle = FX.fade(ctx, 0, 0, l || 1, 0, ["rgba(180,245,255,.65)", "rgba(120,220,255,0)"]); FX.poly(ctx, [0, -34, l, -34 - 30 * Math.abs(w), l, -34 + 30 * Math.abs(w)]); ctx.fill(); } ctx.globalCompositeOperation = "source-over"; FX.poly(ctx, [-6, -26, 6, -26, 12, 28, 4, 46, 0, 34, -4, 50, -12, 28]); FX.ink(ctx, "#c4e8fa", 2, INK); FX.poly(ctx, [-30, 2, 30, 2, 22, 10, -22, 10]); FX.ink(ctx, "#8ab8dc", 2, INK); FX.box(ctx, -8, -42, 16, 16, 4); FX.ink(ctx, "#fff", 2, INK); FX.glow(ctx, 0, -34, 50 + Math.abs(Math.sin(a)) * 30, "#8af0ff", 1); ctx.restore(); }
 
-    if (cls === "rock") {
-      // asteroid: jagged rock with craters and rim light
-      ctx.fillStyle = `rgba(60,50,35,${0.9 * dim})`;
-      ctx.beginPath();
-      for (let i = 0; i < 8; i++) {
-        const a = (i / 8) * Math.PI * 2 + (ship.yaw || 0);
-        const rr = s * (0.72 + 0.28 * Math.sin(i * 3.7 + (ship.yaw || 0) * 5));
-        const px = Math.cos(a) * rr, py = Math.sin(a) * rr * 0.85;
-        i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
-      }
-      ctx.closePath(); ctx.fill();
-      ctx.strokeStyle = col; ctx.globalAlpha = dim; ctx.lineWidth = 1.5; ctx.stroke(); ctx.globalAlpha = 1;
-      // craters
-      ctx.fillStyle = "rgba(0,0,0,0.3)";
-      ctx.beginPath(); ctx.arc(-s * 0.2, -s * 0.1, s * 0.22, 0, 7); ctx.fill();
-      ctx.beginPath(); ctx.arc(s * 0.25, s * 0.2, s * 0.15, 0, 7); ctx.fill();
-      // rim light
-      ctx.strokeStyle = "rgba(255,240,200,0.5)"; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.arc(0, 0, s * 0.8, Math.PI * 1.1, Math.PI * 1.6); ctx.stroke();
-    } else if (cls === "capital") {
-      // destroyer: layered hull, superstructure, turrets, engine row
-      ctx.fillStyle = col + "2e";
-      ctx.strokeStyle = col; ctx.globalAlpha = dim; ctx.lineWidth = 1.5;
-      // hull
-      ctx.beginPath();
-      ctx.moveTo(0, -s * 1.7); ctx.lineTo(s * 0.55, s * 0.35); ctx.lineTo(s * 1.0, s * 1.15);
-      ctx.lineTo(s * 0.4, s * 0.95); ctx.lineTo(-s * 0.4, s * 0.95); ctx.lineTo(-s * 1.0, s * 1.15);
-      ctx.lineTo(-s * 0.55, s * 0.35); ctx.closePath();
-      ctx.fill(); ctx.stroke();
-      // deck line
-      ctx.strokeStyle = col + "88"; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(-s * 0.8, s * 0.6); ctx.lineTo(s * 0.8, s * 0.6); ctx.stroke();
-      // superstructure tower
-      ctx.fillStyle = col + "55";
-      ctx.beginPath(); ctx.moveTo(0, -s * 0.5); ctx.lineTo(s * 0.2, s * 0.9); ctx.lineTo(-s * 0.2, s * 0.9); ctx.closePath();
-      ctx.fill(); ctx.stroke();
-      // turrets
-      ctx.fillStyle = col + "aa";
-      for (const tx of [-0.55, 0.55]) {
-        ctx.beginPath(); ctx.arc(tx * s, s * 0.45, s * 0.12, 0, 7); ctx.fill(); ctx.stroke();
-      }
-      ctx.globalAlpha = 1;
-      // running lights
-      const bl = 0.5 + 0.5 * Math.sin(time * 6 + p.x);
-      ctx.fillStyle = `rgba(255,80,60,${bl * dim})`;
-      ctx.beginPath(); ctx.arc(-s * 0.95, s * 1.05, 1.6, 0, 7); ctx.fill();
-      ctx.fillStyle = `rgba(80,255,120,${(1 - bl) * dim})`;
-      ctx.beginPath(); ctx.arc(s * 0.95, s * 1.05, 1.6, 0, 7); ctx.fill();
-    } else {
-      // fighter/drone dart with wing accents
-      ctx.fillStyle = col + "2e";
-      ctx.strokeStyle = col; ctx.globalAlpha = dim; ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.moveTo(0, -s * 1.8); ctx.lineTo(s * 0.6, s * 0.6); ctx.lineTo(0, s * 0.3);
-      ctx.lineTo(-s * 0.6, s * 0.6); ctx.closePath();
-      ctx.fill(); ctx.stroke();
-      // wing sweep detail
-      ctx.strokeStyle = col + "77"; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(0, -s * 0.9); ctx.lineTo(s * 0.45, s * 0.45); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(0, -s * 0.9); ctx.lineTo(-s * 0.45, s * 0.45); ctx.stroke();
-      // cockpit dot
-      ctx.fillStyle = "#bfe9ff"; ctx.globalAlpha = dim;
-      ctx.beginPath(); ctx.arc(0, -s * 0.55, s * 0.1, 0, 7); ctx.fill();
-      ctx.globalAlpha = 1;
-    }
-    ctx.restore();
-    // engine glow / plume when thrusting
-    if (ship.speed > 15 && cls !== "rock") {
-      const fl = ship.afterburn ? 7 : 4;
-      const eg = ctx.createRadialGradient(p.x, p.y + s * 1.3, 0, p.x, p.y + s * 1.3, fl + 4);
-      eg.addColorStop(0, ship.afterburn ? "rgba(120,230,255,0.9)" : "rgba(255,150,60,0.8)");
-      eg.addColorStop(1, "rgba(255,80,30,0)");
-      ctx.fillStyle = eg;
-      ctx.beginPath(); ctx.arc(p.x, p.y + s * 1.3, fl + 4, 0, 7); ctx.fill();
-    }
+  // ---------- battle ----------
+  function react(s) {
+    if (!prev || prev.mission !== s.enemies || prev.s !== s) { if (!prev || prev.s !== s) { prev = { s, foes: new Map(), hull: 1e9, hits: 0, flash: 0, wave: -1, waveT: 0 }; FLY.clear(); FX.clear(); hurt = 0; } prev.mission = s.enemies; }
+    const now = new Set(s.enemies); for (const [e, hp] of prev.foes) if (!now.has(e) || !e.alive) { FLY.boom(e.pos, e.hitR, e.cls === "capital" ? "#ff8ad0" : "#ffa04a"); prev.foes.delete(e); } for (const e of s.enemies) { if (!e.alive) continue; const hp = e.hull + e.shield + e.armor; if (prev.foes.has(e) && hp < prev.foes.get(e)) FX.mem(e).hit = 0.15; prev.foes.set(e, hp); } const p = s.player, hp = p.hull + p.armor + p.shield; if (hp < prev.hull - 0.01 && prev.hull < 1e8) hurt = 0.45; prev.hull = hp; if (s.stats.hits > prev.hits) prev.flash = 0.18; prev.hits = s.stats.hits; if (prev.wave !== s.waveIdx) { prev.wave = s.waveIdx; prev.waveT = 2.4; }
+  }
+  function battle(ctx, s, v) {
+    const p = s.player, shake = v.calm ? 0 : s.shake * 8; react(s); FLY.look(p.pos, p.yaw, p.pitch, W / 2, H / 2 - 22); ctx.save(); ctx.translate(W / 2 + (Math.random() - 0.5) * shake, H / 2 - 22 + (Math.random() - 0.5) * shake); ctx.rotate(-p.roll * 0.5); if (p.roll) ctx.scale(1 + Math.abs(p.roll) * 0.3, 1 + Math.abs(p.roll) * 0.3); ctx.translate(-W / 2, 22 - H / 2); sky(ctx, v); FLY.dust(ctx, p.speed, "#d4f4ff");
+    const list = s.enemies.filter(e => e.alive).map(e => ({ e, q: FLY.at(e.pos) })).filter(x => x.q).sort((a, b) => b.q.z - a.q.z); for (const { e, q } of list) { const m = FX.mem(e); m.hit = Math.max(0, (m.hit || 0) - v.dt); const real = { capital: 1, rock: 1.25, drone: 1.25, fighter: 1.15 }[e.cls], px = e.hitR * FLY.FOCAL / q.z, k = real * Math.max(1, 8 / px); FLY.model(ctx, MODELS[e.type], { pos: e.pos, yaw: e.yaw, pitch: e.pitch, roll: e.cls === "rock" ? e.yaw * 0.7 : e.cls === "drone" ? v.t * 2 : Math.sin(v.t * 1.4 + e.hitR + e.pos.x * 0.01) * 0.3, scale: k, colors: e.cls === "rock" ? ICE : HIVE, flash: m.hit > 0 ? 0.6 : 0, ink: e.cls === "rock" ? "#3a5a8a" : "#1c0a26" }); }
+    FLY.shots(ctx, s.projectiles, 9); FLY.explosions(ctx, s.particles); FX.particles(ctx); if (s.screen === "play" && s.target && s.target.alive) FLY.marker(ctx, s.target, s.target.hitR * 1.3, FONT); ctx.restore();
+  }
+  function cockpit(g, w, h) { // painted once; origin at the window's top left
+    const cx = w / 2, b = h; const strut = p => { FX.poly(g, p); FX.ink(g, FX.fade(g, 0, 0, 0, h, ["#5a7cb0", "#2c4274"]), 3.5, INK); }; strut([0, 0, 54, 0, 22, h * 0.5, 0, h * 0.62]); strut([w, 0, w - 54, 0, w - 22, h * 0.5, w, h * 0.62]); strut([12, h * 0.55, 26, h * 0.5, cx - 262, b - 112, cx - 300, b - 100]); strut([w - 12, h * 0.55, w - 26, h * 0.5, cx + 262, b - 112, cx + 300, b - 100]);
+    g.beginPath(); g.moveTo(0, b); g.lineTo(0, b - 112); g.lineTo(cx - 280, b - 112); g.quadraticCurveTo(cx - 220, b - 112, cx - 190, b - 82); g.lineTo(cx + 190, b - 82); g.quadraticCurveTo(cx + 220, b - 112, cx + 280, b - 112); g.lineTo(w, b - 112); g.lineTo(w, b); g.closePath(); FX.ink(g, FX.fade(g, 0, b - 112, 0, b, ["#44639a", "#22345f", "#152344"]), 4, INK); g.strokeStyle = "rgba(170,225,255,.6)"; g.lineWidth = 2; g.beginPath(); g.moveTo(0, b - 106); g.lineTo(cx - 278, b - 106); g.quadraticCurveTo(cx - 222, b - 106, cx - 192, b - 76); g.lineTo(cx + 192, b - 76); g.quadraticCurveTo(cx + 222, b - 106, cx + 278, b - 106); g.lineTo(w, b - 106); g.stroke();
+    for (const x of [cx - 470, cx + 226]) { FX.box(g, x, b - 98, 244, 88, 12); FX.ink(g, "#0e1a3a", 3, INK); g.strokeStyle = "rgba(120,200,255,.4)"; g.lineWidth = 1.5; FX.box(g, x + 4, b - 94, 236, 80, 9); g.stroke(); } for (let i = 0; i < 8; i++) { FX.disc(g, cx - 168 + i * 48, b - 12, 4); FX.ink(g, ["#ff8a5a", "#5ae0ff", "#8affb0", "#ffd24a"][i % 4], 1.6, INK); }
+    for (const [x, y, d] of [[0, 0, 1], [w, 0, -1]]) for (let i = 0; i < 12; i++) { const a = i / 11 * Math.PI / 2, l = 70 + FX.rnd(i + (d > 0 ? 0 : 20)) * 90; g.strokeStyle = "rgba(225,245,255,.32)"; g.lineWidth = 2; const ex = x + d * Math.cos(a) * l, ey = y + Math.sin(a) * l; g.beginPath(); g.moveTo(x, y); g.lineTo(ex, ey); for (let k = 1; k < 5; k++) { const px = x + (ex - x) * k / 5, py = y + (ey - y) * k / 5; for (const q of [-0.6, 0.6]) { g.moveTo(px, py); g.lineTo(px + d * Math.cos(a + q) * 12, py + Math.sin(a + q) * 12); } } g.stroke(); }
+  }
+  function hud(ctx, s, v) {
+    const p = s.player, b = v.y + v.h, cx = W / 2, cy = H / 2 - 22; prev.flash = Math.max(0, prev.flash - v.dt); for (const [c, w] of [[INK, 5], [prev.flash > 0 ? "#ff8a5a" : "#aef4ff", 2.4]]) { ctx.strokeStyle = c; ctx.lineWidth = w; FX.disc(ctx, cx, cy, 17); ctx.stroke(); ctx.beginPath(); for (let i = 0; i < 4; i++) { const a = i * Math.PI / 2 + (prev.flash > 0 ? Math.PI / 4 : 0); ctx.moveTo(cx + Math.cos(a) * 12, cy + Math.sin(a) * 12); ctx.lineTo(cx + Math.cos(a) * 25, cy + Math.sin(a) * 25); } ctx.stroke(); } FX.disc(ctx, cx, cy, 2.2); ctx.fillStyle = "#fff"; ctx.fill();
+    ctx.drawImage(FX.layer("cockpit", v.w, v.h, cockpit), v.x, v.y, v.w, v.h); const row = (i, n, val, pct, c) => { const y = b - 84 + i * 18; say(ctx, n, cx - 458, y, { size: 12, align: "left", width: 2 }); FX.bar(ctx, cx - 400, y - 6, 124, 12, pct, c); say(ctx, val, cx - 238, y, { size: 12, align: "right", width: 2 }); };
+    row(0, "Shield", Math.ceil(p.shield), p.shield / p.shieldMax, ["#8af0ff", "#2a8ae0"]); row(1, "Armor", Math.ceil(p.armor), p.armor / p.armorMax, ["#ffe08a", "#f09a2a"]); row(2, "Hull", Math.ceil(p.hull), p.hull / p.hullMax, ["#ff9a8a", "#d8304a"]); row(3, "Throttle", Math.round(p.throttle), p.throttle / 100, p.afterburn ? ["#fff", "#5ae0ff"] : ["#a0ffc0", "#2aa86a"]);
+    const n = p.weapons.length, wi = p.wpnIdx % n, wpn = (id, key, y, on) => { const w = DATA.weapons[id], am = p.ammo[id]; say(ctx, key, cx + 240, y, { size: 12, align: "left", width: 2, color: "#8ad0ff" }); say(ctx, w.name + (am !== undefined ? ` (${am})` : ""), cx + 290, y, { size: 13, align: "left", width: 2, color: on ? "#ffe27a" : "#fff", fit: 170 }); }; wpn(p.weapons[wi], "Ctrl", b - 82, true); wpn(p.weapons[(wi + 1) % n], "Space", b - 63, false); say(ctx, "Target", cx + 240, b - 44, { size: 12, align: "left", width: 2, color: "#8ad0ff" }); say(ctx, s.target && s.target.alive ? s.target.name : "None (press T)", cx + 290, b - 44, { size: 13, align: "left", width: 2, fit: 170 }); say(ctx, `${Math.round(p.speed * 3.6)} km/h`, cx + 290, b - 24, { size: 15, align: "left", width: 2, color: "#a0ffc0" }); say(ctx, "Speed", cx + 240, b - 24, { size: 12, align: "left", width: 2, color: "#8ad0ff" });
+    const rx = cx, ry = b - 44; FX.disc(ctx, rx, ry, 62, 27); FX.ink(ctx, "#0c2a44", 3, INK); ctx.strokeStyle = "rgba(90,224,255,.5)"; ctx.lineWidth = 1.4; FX.disc(ctx, rx, ry, 40, 17); ctx.stroke(); ctx.beginPath(); ctx.moveTo(rx, ry - 27); ctx.lineTo(rx, ry + 27); ctx.moveTo(rx - 62, ry); ctx.lineTo(rx + 62, ry); ctx.stroke(); const f = [Math.sin(p.yaw), -Math.cos(p.yaw)]; for (const e of s.enemies) { if (!e.alive || e.cls === "rock") continue; const dx = e.pos.x - p.pos.x, dz = e.pos.z - p.pos.z, fw = dx * f[0] + dz * f[1], sd = -dx * f[1] + dz * f[0], l = Math.hypot(fw, sd) || 1, k = Math.min(1, l / 700) / l; FX.disc(ctx, rx + sd * k * 56, ry - fw * k * 23, e.cls === "capital" ? 5 : 3.2); FX.ink(ctx, e === s.target ? "#ffe27a" : "#ff6a8a", 1.4, INK); } FX.poly(ctx, [rx, ry - 6, rx + 5, ry + 4, rx - 5, ry + 4]); FX.ink(ctx, "#fff", 1.4, INK);
+    say(ctx, `Score ${s.score}`, cx, v.y + 24, { size: 22, color: "#ffe27a" }); say(ctx, `Wave ${s.waveIdx + 1} of ${s.mission.waves.length} · ${SIM.aliveEnemies(s).length} hostiles`, cx, v.y + 48, { size: 14, width: 4 }); if (s.msg) say(ctx, tidy(s.msg), cx, b - 106, { size: 14, width: 4, color: "#ffe9a0", fit: 380 }); prev.waveT -= v.dt; if (prev.waveT > 0) { ctx.globalAlpha = Math.min(1, prev.waveT * 2); say(ctx, `Wave ${s.waveIdx + 1}`, cx, 150, { size: 52, width: 13, color: "#aef4ff" }); ctx.globalAlpha = 1; }
   }
 
-  function bar(ctx, x, y, w, h, frac, color, label) {
-    roundRect(ctx, x, y, w, h, h / 2);
-    ctx.fillStyle = "rgba(4,10,18,0.75)"; ctx.fill();
-    const f = Math.max(0, Math.min(1, frac));
-    if (f > 0) {
-      roundRect(ctx, x, y, Math.max(h, w * f), h, h / 2);
-      const g = ctx.createLinearGradient(x, y, x, y + h);
-      g.addColorStop(0, lighten(color, 40)); g.addColorStop(1, color);
-      ctx.fillStyle = g; ctx.fill();
-    }
-    roundRect(ctx, x, y, w, h, h / 2);
-    ctx.strokeStyle = "rgba(255,255,255,0.3)"; ctx.lineWidth = 1; ctx.stroke();
-    ctx.fillStyle = "#fff"; ctx.font = "bold 9px monospace"; ctx.textAlign = "left";
-    ctx.fillText(label, x + 5, y + h - 2);
+  // ---------- menus ----------
+  function menu(ctx, s, v) {
+    const t = v.t, low = window.innerHeight < 460; prev = null; FLY.clear(); FX.clear(); FLY.look({ x: 0, y: 0, z: 0 }, Math.sin(t * 0.08) * 0.05, 0.02, W / 2, H / 2); sky(ctx, v); FLY.dust(ctx, 40, "#d4f4ff"); if (s.screen === "title" || !low) { const up = s.screen === "title"; for (const [x, y, z, r] of up ? [[-30, -7, 96, 0.3], [31, -9, 88, -0.3], [0, -13, 60, 0]] : [[-37, -13, 74, 0.35], [37, -13, 74, -0.35]]) FLY.model(ctx, MODELS.interceptor, { pos: FLY.ahead(x + Math.sin(t + x) * 0.7, y + Math.sin(t * 1.3 + x), z), yaw: Math.PI - 0.5 * Math.sign(x || 0.6), pitch: -0.22, roll: r + Math.sin(t + x) * 0.08, scale: 1.25, colors: BCN, ink: INK }); } FX.vignette(ctx, 0.5, "#040a28");
+    ctx.save(); ctx.translate(W / 2, v.y + 76); ctx.rotate(-0.02); say(ctx, "COLD BEACON", 0, -18, { size: 74, width: 20, color: FX.fade(ctx, 0, -55, 0, 20, ["#fff", "#7ad8ff"]), fit: 720 }); say(ctx, "SQUADRON", 0, 44, { size: 48, width: 15, color: FX.fade(ctx, 0, 24, 0, 66, ["#ffe9a0", "#ff9a3a"]) }); ctx.restore();
+    if (s.screen === "title") { say(ctx, "Three missions. One frozen frontier.", W / 2, v.y + 162, { size: 19 }); say(ctx, "Press Enter to launch", W / 2, v.y + v.h - 50, { size: 26, color: "#ffe27a", width: 6 }); say(ctx, "Beacon Coalition against the Hive Swarm", W / 2, v.y + v.h - 20, { size: 14, width: 4 }); return; }
+    const m = DATA.missions[s.missionIdx], sum = k => m.waves.reduce((a, w) => a + (w[k] || 0), 0), y = v.y + 152; FX.box(ctx, 190, y, 580, 296, 22); FX.ink(ctx, FX.fade(ctx, 0, y, 0, y + 296, ["rgba(48,92,170,.94)", "rgba(22,40,96,.94)"]), 4, INK); ctx.strokeStyle = "rgba(255,255,255,.3)"; ctx.lineWidth = 2; FX.box(ctx, 195, y + 5, 570, 286, 18); ctx.stroke(); say(ctx, tidy(m.name), W / 2, y + 34, { size: 25, color: "#ffe27a", fit: 540 });
+    [["Fighters", "fighters", "fighter", 1], ["Drones", "drones", "drone", 1.15], ["Destroyers", "destroyer", "destroyer", 0.36]].forEach(([n, k, id, q], i) => { const x = 290 + i * 190, c = sum(k); const cx = FLY.cam.x, cy = FLY.cam.y; FLY.cam.x = x; FLY.cam.y = y + 96; FLY.model(ctx, MODELS[id], { pos: FLY.ahead(0, 0, 120), yaw: t * 0.7 + i, pitch: -0.25, scale: q * 1.25, colors: HIVE, ink: "#1c0a26" }); FLY.cam.x = cx; FLY.cam.y = cy; say(ctx, `${c} ${c === 1 ? n.slice(0, -1) : n}`, x, y + 150, { size: 16 }); });
+    const keys = [["W / S", "Throttle"], ["Arrows", "Steer"], ["Num 7 / 9", "Bank"], ["Shift", "Afterburn"], ["Ctrl", "Laser"], ["Space", "Missiles"], ["T", "Next target"], ["X", "Swap weapon"]]; keys.forEach(([k, n], i) => { const x = 212 + (i % 4) * 139, yy = y + 176 + Math.floor(i / 4) * 34; const w = 20 + k.length * 6.6; FX.box(ctx, x, yy, w, 22, 6); FX.ink(ctx, "#eaf6ff", 2, INK); FX.text(ctx, k, x + w / 2, yy + 12, { font: FONT, size: 11, color: INK }); say(ctx, n, x + w + 5, yy + 12, { size: 11, align: "left", width: 2.5, fit: 134 - w }); }); say(ctx, "Press Enter to fly", W / 2, y + 268, { size: 22, color: "#ffe27a" });
   }
-  function roundRect(ctx, x, y, w, h, r) {
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.arcTo(x + w, y, x + w, y + h, r);
-    ctx.arcTo(x + w, y + h, x, y + h, r);
-    ctx.arcTo(x, y + h, x, y, r);
-    ctx.arcTo(x, y, x + w, y, r);
-    ctx.closePath();
-  }
-  function lighten(hex, amt) {
-    const n = parseInt(hex.slice(1), 16);
-    const r = Math.min(255, (n >> 16) + amt), g = Math.min(255, ((n >> 8) & 255) + amt), b = Math.min(255, (n & 255) + amt);
-    return `rgb(${r},${g},${b})`;
+  function overlay(ctx, s, v) {
+    const dead = s.screen === "dead"; ctx.fillStyle = dead ? "rgba(40,6,24,.66)" : "rgba(8,20,60,.62)"; ctx.fillRect(v.x, v.y, v.w, v.h); say(ctx, dead ? "Ship destroyed" : s.screen === "victory" ? "Victory!" : "Mission complete!", W / 2, 120, { size: 62, width: 15, color: dead ? "#ffb0a0" : "#ffe27a", fit: 860 }); if (!dead) { FLY.look({ x: 0, y: 0, z: 0 }, 0, 0, W / 2, 250); FLY.model(ctx, MODELS.interceptor, { pos: FLY.ahead(0, 0, 70), yaw: v.t * 0.8, pitch: -0.15, scale: 1.3, colors: BCN, ink: INK }); } else { beacon(ctx, W / 2, 236, 1.1, v.t); } say(ctx, tidy(s.msg), W / 2, 338, { size: 19, fit: 800 });
+    say(ctx, `Score ${s.score}`, W / 2, 378, { size: 30, color: "#aef4ff" }); say(ctx, `${s.kills} kill${s.kills === 1 ? "" : "s"} · ${s.stats.shots ? Math.round(100 * s.stats.hits / s.stats.shots) : 0}% accuracy`, W / 2, 410, { size: 16 }); say(ctx, `Press Enter to ${dead ? "retry" : s.screen === "debrief" ? "continue" : "fly again"}. Esc for the menu.`, W / 2, 456, { size: 20, color: "#ffe27a" });
   }
 
   function render(s, ctx) {
-    const time = s.time || 0;
-    if (s.screen !== "play" && s.screen !== "dead" && s.screen !== "victory" && s.screen !== "debrief") {
-      drawMenu(s, ctx, time);
-      return;
-    }
-
-    const cam = s.player;
-    const shake = s.shake * 6;
-    const ox = (Math.random() - 0.5) * shake, oy = (Math.random() - 0.5) * shake;
-
-    // deep-space backdrop: nebula wash + vignette
-    const neb = ctx.createRadialGradient(W * 0.3, H * 0.25, 60, W * 0.3, H * 0.25, W * 0.9);
-    neb.addColorStop(0, "#0a1230"); neb.addColorStop(0.5, "#060a18"); neb.addColorStop(1, "#02040a");
-    ctx.fillStyle = neb; ctx.fillRect(0, 0, W, H);
-    // nebula tint blobs
-    ctx.save(); ctx.globalCompositeOperation = "lighter";
-    for (let i = 0; i < 3; i++) {
-      const nx = W * (0.2 + i * 0.3), ny = H * (0.2 + (i % 2) * 0.5);
-      const ng = ctx.createRadialGradient(nx, ny, 10, nx, ny, 220);
-      ng.addColorStop(0, i === 1 ? "rgba(90,40,140,0.12)" : "rgba(30,80,140,0.12)");
-      ng.addColorStop(1, "rgba(0,0,0,0)");
-      ctx.fillStyle = ng; ctx.fillRect(0, 0, W, H);
-    }
-    ctx.restore();
-
-    // stars — twinkling, colored
-    for (const st of s.stars) {
-      const p = project(cam, st);
-      if (!p) continue;
-      const tw = 0.55 + 0.45 * Math.sin(time * 2 + (st.x || 0));
-      ctx.globalAlpha = Math.min(1, 220 / p.z) * tw;
-      ctx.fillStyle = st.c || "#cfe0ff";
-      const sz = st.s * Math.min(2, 1 + 120 / p.z);
-      ctx.fillRect(p.x + ox, p.y + oy, sz, sz);
-      if (p.z < 300 && st.s > 1.4) { // bright star cross
-        ctx.globalAlpha *= 0.4;
-        ctx.fillRect(p.x + ox - sz * 2, p.y + oy, sz * 5, 1);
-        ctx.fillRect(p.x + ox, p.y + oy - sz * 2, 1, sz * 5);
-      }
-    }
-    ctx.globalAlpha = 1;
-
-    // distant planet (fixed bearing — decorative)
-    const planetDir = { x: 0.35, y: 0.2, z: -0.9 };
-    const pd = V3.norm(planetDir);
-    const ppos = V3.add(cam.pos, V3.scale(pd, 4000));
-    const pp = project(cam, ppos);
-    if (pp) {
-      const pr = Math.min(90, FOCAL * 900 / pp.z);
-      const pg = ctx.createRadialGradient(pp.x - pr * 0.4, pp.y - pr * 0.4, pr * 0.2, pp.x, pp.y, pr);
-      pg.addColorStop(0, "#8fb8d8"); pg.addColorStop(0.6, "#4a6a94"); pg.addColorStop(1, "#1a2a44");
-      ctx.fillStyle = pg; ctx.beginPath(); ctx.arc(pp.x, pp.y, pr, 0, 7); ctx.fill();
-      ctx.strokeStyle = "rgba(160,200,240,0.4)"; ctx.lineWidth = 2;
-      ctx.beginPath(); ctx.ellipse(pp.x, pp.y, pr * 1.5, pr * 0.35, -0.4, 0, 7); ctx.stroke();
-    }
-
-    // projectiles — glowing bolts with halo
-    for (const pr of s.projectiles) {
-      const p = project(cam, pr.pos);
-      if (!p) continue;
-      const tail = project(cam, V3.sub(pr.pos, V3.scale(V3.norm(pr.vel), 10)));
-      const ex = tail ? tail.x : p.x, ey = tail ? tail.y : p.y - 8;
-      ctx.strokeStyle = pr.color;
-      ctx.lineWidth = 3; ctx.globalAlpha = 0.35;
-      ctx.beginPath(); ctx.moveTo(p.x + ox, p.y + oy); ctx.lineTo(ex + ox, ey + oy); ctx.stroke();
-      ctx.globalAlpha = 1; ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.moveTo(p.x + ox, p.y + oy); ctx.lineTo(ex + ox, ey + oy); ctx.stroke();
-      FX && FX.glow && FX.glow(ctx, p.x + ox, p.y + oy, 6, pr.color, 0.5);
-    }
-
-    // enemies sorted far->near
-    const drawList = s.enemies.filter(e => e.alive)
-      .map(e => ({ e, p: project(cam, e.pos) }))
-      .filter(x => x.p)
-      .sort((a, b) => b.p.z - a.p.z);
-    for (const { e, p } of drawList) drawShip(ctx, p, e, false, time);
-
-    // particles — additive glow
-    ctx.save(); ctx.globalCompositeOperation = "lighter";
-    for (const pt of s.particles) {
-      const p = project(cam, pt.pos);
-      if (!p) continue;
-      const a = 1 - pt.t / pt.life;
-      ctx.globalAlpha = a * 0.8;
-      ctx.fillStyle = pt.color;
-      ctx.beginPath(); ctx.arc(p.x + ox, p.y + oy, pt.size * Math.min(3, 1 + 60 / p.z), 0, 7); ctx.fill();
-    }
-    ctx.restore();
-    ctx.globalAlpha = 1;
-
-    drawPlayerFrame(ctx, s, time);
-    drawHUD(s, ctx);
-    drawOverlay(s, ctx);
+    const v = FX.begin(ctx, W, H); MODELS = MODELS || build(); const over = ["dead", "victory", "debrief"].includes(s.screen); if (s.screen !== "play" && !over) { menu(ctx, s, v); return; } battle(ctx, s, v); hurt = Math.max(0, hurt - v.dt); if (hurt > 0) { FX.vignette(ctx, Math.min(1, hurt * 2.2), "#ff2a4a"); } if (over) overlay(ctx, s, v); else hud(ctx, s, v);
   }
-
-  function drawPlayerFrame(ctx, s, time) {
-    // cockpit nose + roll indicator
-    const cx = W / 2, cy = H / 2;
-    ctx.strokeStyle = "rgba(77,178,255,0.5)"; ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(cx - 16, cy + 30); ctx.lineTo(cx, cy + 14); ctx.lineTo(cx + 16, cy + 30);
-    ctx.stroke();
-    // subtle canopy reflection arc
-    ctx.strokeStyle = "rgba(77,178,255,0.2)";
-    ctx.beginPath(); ctx.arc(cx, cy + 40, 26, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
-    ctx.save();
-    ctx.translate(cx, cy + 44); ctx.rotate(-s.player.roll * 0.5);
-    ctx.strokeStyle = "#4db2ff"; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(-12, 0); ctx.lineTo(12, 0); ctx.stroke();
-    ctx.fillStyle = "#4db2ff";
-    ctx.beginPath(); ctx.moveTo(0, -4); ctx.lineTo(4, 2); ctx.lineTo(-4, 2); ctx.closePath(); ctx.fill();
-    ctx.restore();
-    // throttle shimmer at screen bottom when afterburning
-    if (s.player.afterburn) {
-      ctx.fillStyle = `rgba(102,224,255,${0.05 + 0.03 * Math.sin(time * 20)})`;
-      ctx.fillRect(0, H - 60, W, 60);
-    }
-  }
-
-  function drawHUD(s, ctx) {
-    const p = s.player;
-    // crosshair
-    ctx.strokeStyle = "rgba(255,255,255,0.55)"; ctx.lineWidth = 1.5;
-    ctx.strokeRect(W / 2 - 10, H / 2 - 10, 20, 20);
-    ctx.beginPath();
-    ctx.moveTo(W / 2 - 17, H / 2); ctx.lineTo(W / 2 - 10, H / 2);
-    ctx.moveTo(W / 2 + 10, H / 2); ctx.lineTo(W / 2 + 17, H / 2);
-    ctx.moveTo(W / 2, H / 2 - 17); ctx.lineTo(W / 2, H / 2 - 10);
-    ctx.moveTo(W / 2, H / 2 + 10); ctx.lineTo(W / 2, H / 2 + 17);
-    ctx.stroke();
-    ctx.fillStyle = "rgba(255,255,255,0.8)";
-    ctx.beginPath(); ctx.arc(W / 2, H / 2, 1.6, 0, 7); ctx.fill();
-
-    // left column: hull/shield/armor/throttle
-    const bx = 18, bw = 180;
-    bar(ctx, bx, H - 128, bw, 13, p.hull / p.hullMax, "#ff5040", `HULL ${Math.ceil(p.hull)}`);
-    bar(ctx, bx, H - 111, bw, 13, p.armor / p.armorMax, "#ffb040", `ARMOR ${Math.ceil(p.armor)}`);
-    bar(ctx, bx, H - 94, bw, 13, p.shield / p.shieldMax, "#40c0ff", `SHIELD ${Math.ceil(p.shield)}`);
-    bar(ctx, bx, H - 72, bw, 11, p.throttle / 100, p.afterburn ? "#66e0ff" : "#40ff90", `THR ${Math.round(p.throttle)}${p.afterburn ? " AB" : ""}`);
-
-    // right column: weapons + target
-    const wx = W - 200;
-    const wi = p.wpnIdx % p.weapons.length;
-    const wname = DATA.weapons[p.weapons[wi]].name;
-    ctx.fillStyle = "#fff"; ctx.font = "bold 12px monospace";
-    ctx.fillText("WPN-A: " + wname, wx, 40);
-    ctx.fillStyle = "#9cf"; ctx.font = "11px monospace";
-    ctx.fillText("WPN-B: " + DATA.weapons[p.weapons[(wi + 1) % p.weapons.length]].name, wx, 56);
-    const ammo = p.ammo[p.weapons[(wi + 1) % p.weapons.length]];
-    if (ammo !== undefined) ctx.fillText("MISSILES: " + ammo, wx, 72);
-    if (s.target && s.target.alive) {
-      const tp = project(cam, s.target.pos);
-      ctx.fillStyle = "#ffd040"; ctx.font = "bold 12px monospace";
-      ctx.fillText(`TARGET: ${s.target.name}`, wx, 98);
-      if (tp) {
-        ctx.strokeStyle = "#ffd040"; ctx.lineWidth = 1.5;
-        roundRect(ctx, tp.x - 16, tp.y - 12, 32, 24, 4); ctx.stroke();
-        const d = V3.dist(p.pos, s.target.pos);
-        ctx.font = "10px monospace";
-        ctx.fillText(`${Math.round(d)}m`, tp.x - 16, tp.y - 16);
-      }
-    } else {
-      ctx.fillStyle = "#667"; ctx.font = "11px monospace";
-      ctx.fillText("TARGET: none (T)", wx, 98);
-    }
-
-    // top center: mission strip
-    ctx.fillStyle = "rgba(4,10,18,0.6)"; roundRect(ctx, W / 2 - 220, 10, 440, 40, 8); ctx.fill();
-    ctx.fillStyle = "#fff"; ctx.font = "bold 15px monospace"; ctx.textAlign = "center";
-    ctx.fillText(`SCORE ${s.score}`, W / 2, 28);
-    ctx.fillStyle = "#9cf"; ctx.font = "11px monospace";
-    ctx.fillText(`${s.mission.name} — wave ${s.waveIdx + 1}/${s.mission.waves.length} — hostiles ${SIM.aliveEnemies(s).length}`, W / 2, 46);
-    ctx.textAlign = "left";
-
-    // speed readout bottom-right
-    ctx.fillStyle = "#fff"; ctx.font = "bold 24px monospace"; ctx.textAlign = "right";
-    ctx.fillText(`${Math.round(p.speed * 3.6)}`, W - 22, H - 34);
-    ctx.font = "10px monospace"; ctx.fillStyle = "#9cf";
-    ctx.fillText("km/h", W - 22, H - 18);
-    ctx.textAlign = "left";
-
-    // message line
-    if (s.msg) {
-      ctx.fillStyle = "#ffe9a0"; ctx.font = "bold 12px monospace"; ctx.textAlign = "center";
-      ctx.fillText(s.msg, W / 2, H - 12);
-      ctx.textAlign = "left";
-    }
-
-    // hit marker
-    if (s.stats.hits > (s._lastHits || 0)) {
-      ctx.strokeStyle = "rgba(255,255,255,0.9)"; ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(W / 2 - 7, H / 2 - 7); ctx.lineTo(W / 2 + 7, H / 2 + 7);
-      ctx.moveTo(W / 2 + 7, H / 2 - 7); ctx.lineTo(W / 2 - 7, H / 2 + 7);
-      ctx.stroke();
-    }
-    s._lastHits = s.stats.hits;
-  }
-
-  function drawOverlay(s, ctx) {
-    if (!["dead", "victory", "debrief"].includes(s.screen)) return;
-    ctx.fillStyle = "rgba(2,4,10,0.7)"; ctx.fillRect(0, 0, W, H);
-    const col = s.screen === "dead" ? "#ff5040" : "#7fd4ff";
-    ctx.fillStyle = col; ctx.font = "bold 36px monospace"; ctx.textAlign = "center";
-    ctx.fillText(s.screen === "dead" ? "SHIP DESTROYED" : s.screen === "victory" ? "VICTORY" : "MISSION COMPLETE", W / 2, H / 2 - 60);
-    // panel
-    roundRect(ctx, W / 2 - 260, H / 2 - 44, 520, 140, 12);
-    ctx.fillStyle = "rgba(8,14,26,0.9)"; ctx.fill();
-    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.stroke();
-    ctx.fillStyle = "#fff"; ctx.font = "15px monospace";
-    ctx.fillText(s.msg, W / 2, H / 2 - 16);
-    ctx.fillStyle = "#9cf"; ctx.font = "13px monospace";
-    ctx.fillText(`Score: ${s.score}  —  Kills: ${s.kills}  —  Accuracy: ${s.stats.shots ? Math.round(100 * s.stats.hits / s.stats.shots) : 0}%`, W / 2, H / 2 + 14);
-    ctx.fillStyle = "#ffe9a0"; ctx.font = "bold 13px monospace";
-    ctx.fillText(s.screen === "dead" ? "ENTER — retry mission   ESC — menu"
-      : s.screen === "debrief" ? "ENTER — next mission   ESC — menu"
-      : "ENTER — fly again   ESC — menu", W / 2, H / 2 + 44);
-    ctx.textAlign = "left";
-  }
-
-  function drawMenu(s, ctx, time) {
-    // deep space backdrop
-    const g = ctx.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0, "#050a1e"); g.addColorStop(1, "#0a1230");
-    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-    ctx.save(); ctx.globalCompositeOperation = "lighter";
-    const ng = ctx.createRadialGradient(W * 0.7, H * 0.3, 10, W * 0.7, H * 0.3, 300);
-    ng.addColorStop(0, "rgba(60,40,120,0.25)"); ng.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.fillStyle = ng; ctx.fillRect(0, 0, W, H);
-    ctx.restore();
-    // starfield
-    for (const st of s.stars) {
-      const tw = 0.5 + 0.5 * Math.sin(time * 2 + (st.x || 0));
-      ctx.globalAlpha = Math.min(1, 200 / Math.max(40, st.z || 100)) * tw;
-      ctx.fillStyle = st.c || "#cfe0ff";
-      ctx.fillRect(st.x, (st.y || 0) % H, st.s, st.s);
-    }
-    ctx.globalAlpha = 1;
-    // aurora horizon line
-    ctx.fillStyle = "rgba(60,220,180,0.06)";
-    ctx.beginPath();
-    ctx.moveTo(0, H * 0.72);
-    for (let x = 0; x <= W; x += 30)
-      ctx.lineTo(x, H * 0.72 + Math.sin(x * 0.015 + time) * 18);
-    ctx.lineTo(W, H); ctx.lineTo(0, H); ctx.closePath(); ctx.fill();
-
-    ctx.textAlign = "center";
-    // emblem
-    ctx.strokeStyle = "#4db2ff"; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(W / 2, 92, 34, 0, 7); ctx.stroke();
-    ctx.beginPath(); ctx.arc(W / 2, 92, 22, 0, 7); ctx.stroke();
-    ctx.fillStyle = "#4db2ff";
-    ctx.beginPath(); ctx.moveTo(W / 2, 70); ctx.lineTo(W / 2 + 12, 98); ctx.lineTo(W / 2 - 12, 98); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = "#4db2ff"; ctx.font = "bold 42px monospace";
-    ctx.fillText("COLD BEACON SQUADRON", W / 2, 170);
-    ctx.fillStyle = "#ff5a4d"; ctx.font = "bold 24px monospace";
-    ctx.fillText("THREE-MISSION TOUR", W / 2, 206);
-    ctx.fillStyle = "#9cf"; ctx.font = "13px monospace";
-    ctx.fillText("Three missions. One frozen frontier.", W / 2, 238);
-
-    if (s.screen === "title") {
-      const pulse = 0.6 + 0.4 * Math.sin(time * 4);
-      ctx.fillStyle = `rgba(255,233,160,${pulse})`; ctx.font = "bold 17px monospace";
-      ctx.fillText("ENTER — launch", W / 2, 320);
-      ctx.fillStyle = "#667"; ctx.font = "11px monospace";
-      ctx.fillText("Beacon Coalition vs HIVE Swarm — 3 missions", W / 2, 352);
-    } else if (s.screen === "brief") {
-      const m = DATA.missions[s.missionIdx];
-      roundRect(ctx, W / 2 - 300, 210, 600, 220, 12);
-      ctx.fillStyle = "rgba(8,14,26,0.85)"; ctx.fill();
-      ctx.strokeStyle = "#4db2ff"; ctx.lineWidth = 1.5; ctx.stroke();
-      ctx.fillStyle = "#fff"; ctx.font = "bold 20px monospace";
-      ctx.fillText(m.name, W / 2, 248);
-      ctx.fillStyle = "#9cf"; ctx.font = "13px monospace";
-      const total = m.waves.reduce((a, w) => a + (w.fighters || 0) + (w.drones || 0) + (w.destroyer || 0), 0);
-      ctx.fillText(`${m.waves.length} waves — ${total} hostiles`, W / 2, 276);
-      ctx.fillStyle = "#cfe0ff"; ctx.font = "12px monospace";
-      ctx.fillText("W/S throttle · ↑↓ pitch · ←→ yaw · PAD 7/9 bank", W / 2, 316);
-      ctx.fillText("CTRL laser · SPACE missiles · T target · X weapon · SHIFT afterburn", W / 2, 338);
-      ctx.fillStyle = "#ffe9a0"; ctx.font = "bold 15px monospace";
-      ctx.fillText("ENTER — engage", W / 2, 388);
-    }
-    ctx.textAlign = "left";
-  }
-
   GF.RENDER = { render, W, H };
   if (typeof module !== "undefined" && module.exports) module.exports = GF.RENDER;
 })();

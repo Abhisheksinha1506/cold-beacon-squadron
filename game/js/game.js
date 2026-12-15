@@ -4,7 +4,6 @@
   const SIM = GF.SIM, RENDER = GF.RENDER;
   const canvas = document.getElementById("game");
   const ctx = canvas.getContext("2d");
-  canvas.width = RENDER.W; canvas.height = RENDER.H;
 
   let s = SIM.newGame(0);
   const keys = {};
