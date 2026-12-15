@@ -12,7 +12,7 @@ function ok(name, cond) {
 }
 function step(s, inp, n) { for (let i = 0; i < (n || 1); i++) SIM.step(s, inp, DT); }
 
-console.log("abyss-lights smoke test");
+console.log("cold-beacon-squadron smoke test");
 
 // 1. boot
 const s = SIM.newGame(0);
