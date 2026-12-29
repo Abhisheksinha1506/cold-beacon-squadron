@@ -8,6 +8,9 @@ Cockpit space dogfights against an insect-like swarm across three missions, with
 
 **Play it:** https://cold-beacon-squadron.vercel.app
 
+
+![cold-beacon-squadron Architecture](docs/architecture.svg)
+
 ## Features
 
 - **Pseudo-3D dogfight sim** — original 3D-vector flight model
